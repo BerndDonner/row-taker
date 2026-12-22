@@ -23,7 +23,10 @@ from row_taker.gui.game_interaction import (
     build_game_screen_targets,
     handle_game_event,
 )
-from row_taker.gui.presentation_renderer import draw_presentation_card_motion, draw_presentation_panel
+from row_taker.gui.presentation_renderer import (
+    draw_presentation_card_motion,
+    draw_presentation_panel,
+)
 from row_taker.gui.presentation_visuals import PresentationVisuals, build_presentation_visuals
 from row_taker.gui.theme import DEFAULT_THEME
 from row_taker.gui.widgets import draw_badge, draw_button, draw_overlay_panel
@@ -94,7 +97,6 @@ def render_game_screen(
     assets: GuiAssets = DEFAULT_GUI_ASSETS,
 ) -> None:
     presentation_visuals = build_presentation_visuals(client_state)
-    frame_clock = AnimationClock(frame_count)
     presentation_clock = AnimationClock(presentation_frame_count)
 
     _draw_full_background(screen, geometry.window_rect, assets)
