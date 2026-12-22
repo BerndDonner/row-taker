@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 import pygame
 
 from row_taker.gui.assets import DEFAULT_GUI_ASSETS, GuiAssets
+from row_taker.gui.primitives import PrimitiveDrawer
 from row_taker.gui.theme import DEFAULT_THEME, GuiTheme
-from row_taker.gui_common.primitives import PrimitiveDrawer
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,23 +22,6 @@ class GuiCard:
     rect: pygame.Rect
     selected: bool = False
     hovered: bool = False
-
-    @classmethod
-    def from_card(
-        cls,
-        card: Any,
-        rect: pygame.Rect,
-        *,
-        selected: bool = False,
-        hovered: bool = False,
-    ) -> GuiCard:
-        return cls(
-            card_value=int(card.value),
-            bullheads=int(card.bullheads),
-            rect=rect,
-            selected=selected,
-            hovered=hovered,
-        )
 
     @classmethod
     def from_card_value(
@@ -95,8 +77,12 @@ class GuiCard:
         border_width = 2 if self.selected or self.hovered else 1
 
         pygame.draw.rect(surface, fill, self.rect, border_radius=spacing.card_radius)
-        pygame.draw.rect(surface, border, self.rect, border_width, border_radius=spacing.card_radius)
-        drawer.draw_text(surface, str(self.card_value), (self.rect.left + 8, self.rect.top + 6), role="body")
+        pygame.draw.rect(
+            surface, border, self.rect, border_width, border_radius=spacing.card_radius
+        )
+        drawer.draw_text(
+            surface, str(self.card_value), (self.rect.left + 8, self.rect.top + 6), role="body"
+        )
         if self.bullheads is not None:
             drawer.draw_text(
                 surface,
@@ -119,30 +105,9 @@ class GuiCard:
         )
 
 
-
 def _card_border_color(*, selected: bool, hovered: bool, theme: GuiTheme) -> pygame.Color:
     if selected:
         return theme.palette.accent
     if hovered:
         return theme.palette.accent_hover
     return theme.palette.panel_border
-
-
-# Compatibility name for older imports while the GUI is being refactored.
-CardSprite = GuiCard
-
-
-def draw_card_back(
-    surface: pygame.Surface,
-    rect: pygame.Rect,
-    *,
-    theme: GuiTheme = DEFAULT_THEME,
-) -> None:
-    """Draw a neutral face-down card placeholder."""
-
-    palette = theme.palette
-    spacing = theme.spacing
-    back = pygame.Surface(rect.size, pygame.SRCALPHA)
-    pygame.draw.rect(back, palette.card_back_fill, back.get_rect(), border_radius=spacing.card_radius)
-    surface.blit(back, rect)
-    pygame.draw.rect(surface, palette.card_back_border, rect, 1, border_radius=spacing.card_radius)

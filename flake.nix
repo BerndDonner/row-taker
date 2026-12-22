@@ -17,7 +17,7 @@
         ];
       };
 
-      pythonDev = import (nixos-config + "/lib/python-develop.nix");
+      pythonDev = nixos-config.lib.mkPythonDevShell;
     in
     {
       apps.${system}.smoke-test = nixos-config.lib.mkSmokeTest {
@@ -36,10 +36,20 @@
         symbol = "🐍";
         pythonVersion = pkgs.python3;
 
+        pythonPackages = ps: [
+          ps.pygame-ce
+          ps.prompt-toolkit
+        ];
+
+        pythonTools = ps: [
+          ps.pytest
+          ps.mypy
+          ps.build
+          ps.setuptools
+          ps.wheel
+        ];
+
         extraPackages = with pkgs; [
-          python3Packages.pygame-ce
-          python3Packages.prompt-toolkit
-          python3Packages.pytest
           unstable.python3Packages.ruff
           vscode-fhs
         ];

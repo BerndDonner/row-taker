@@ -1,6 +1,6 @@
 # GameClientCore API
 
-Diese Datei ist bewusst fuer den spaeteren GUI-Bau und fuer Schueler geschrieben.
+Diese Datei beschreibt den gemeinsam von CLI, GUI und Bots verwendeten Client-Core.
 
 ## Idee
 
@@ -92,7 +92,7 @@ Das Frontend ist fuer Rendering, Eingabe und das Versenden der Outbound-Nachrich
 
 ## Frontend state axes
 
-Fuer die CLI sollen fachliche Entscheidungen primaer an diesen Achsen haengen:
+Frontends sollen fachliche Entscheidungen primaer an diesen Achsen ausrichten:
 
 - `state.client_mode`
 - `state.pending_action`
@@ -103,8 +103,59 @@ beim Rendern hilfreich sein, sollen aber nicht mehr die fuehrende Wahrheit fuer
 Prompt-Bestimmung oder Texteingabe sein.
 
 
-## Stand nach Umbauzug 2
+## Zustandsübergänge
 
-Die CLI leitet nun nicht nur Eingabe und Prompt, sondern auch das Haupt-Rendering primär aus `ClientState` ab. `cli/screens.py` bleibt als abgeleitete View-Projektion erhalten, ist aber nicht mehr die führende Produktionslogik für das Rendering.
+`ClientState` wird nicht über generische `**changes`-Hilfsfunktionen verändert.
+Stattdessen stellt `row_taker.client.state` konkret typisierte Übergänge bereit, zum Beispiel:
 
-Die Tests sind entlang der Architekturgrenzen getrennt in Core-, Frontend- und Render-Tests.
+- `assign_identity(...)`
+- `prepare_game_start(...)`
+- `request_card_choice(...)`
+- `request_row_choice(...)`
+- `set_flash_message(...)` und `clear_flash_message(...)`
+- `request_exit(...)`
+- `set_bot_name_editor(...)`
+
+Dadurch sind erlaubte Felder und Werttypen an der Funktionssignatur sichtbar. Frontends
+verwenden dieselben Transitionen, ohne selbst verschachtelte `dataclasses.replace()`-Aufrufe
+für Core-, Navigation- oder Feedback-Zustände zusammenzustellen.
+
+Die CLI leitet Eingabe, Prompt und Rendering direkt aus `ClientState` ab. Die Tests sind
+entlang der Architekturgrenzen getrennt in Core-, Frontend- und Render-Tests.
+
+
+## Reducer und fachliche Transitionen
+
+Der Reducer ist bewusst nur ein expliziter Dispatcher. Er enthält keine
+Validierungs-, Lobby- oder Präsentationslogik:
+
+```text
+core_reducer.py
+    ├── Servernachricht → server_transitions.py
+    └── ClientAction    → action_transitions.py
+
+presentation_queue.py
+    verwaltet sichtbare und noch ausstehende PresentationStep-Objekte
+```
+
+`server_transitions.py` verarbeitet die fachliche Bedeutung einzelner
+Servernachrichten. `action_transitions.py` validiert lokale Aktionen und liefert
+einen `ActionResult` mit neuem Zustand, optionaler Outbound-Nachricht und
+optionaler lokaler Meldung. Die zentrale `match`-Anweisung bleibt dadurch als
+vollständiges Inhaltsverzeichnis aller unterstützten Eingaben lesbar, ohne eine
+Handler-Registry oder Factory-Klassen einzuführen.
+
+## Fehler bei lokalen Aktionen
+
+`action_transitions.py` unterscheidet erwartete Validierungsfehler von
+Programmierfehlern:
+
+- `ValueError` aus der fachlichen Karten- oder Reihenvalidierung wird als
+  `CoreUpdate.local_messages` an das Frontend zurückgegeben.
+- Andere Ausnahmen werden nicht in eine gewöhnliche Benutzermeldung
+  umgewandelt. Sie müssen an einer äußeren Infrastrukturgrenze geloggt und
+  behandelt werden.
+
+Damit kann eine ungültige Auswahl die Sitzung nicht beschädigen, während ein
+Programmierfehler weiterhin sichtbar bleibt und nicht wie eine falsche
+Benutzereingabe aussieht.

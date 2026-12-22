@@ -3,7 +3,9 @@ from __future__ import annotations
 import pygame
 
 from row_taker.gui.assets import DEFAULT_GUI_ASSETS
+from row_taker.gui.layout import GuiLayout
 from row_taker.gui.menu_layout import DEFAULT_MENU_LAYOUT, MenuLayoutConfig, header_footer_layout
+from row_taker.gui.primitives import PrimitiveDrawer
 from row_taker.gui.theme import DEFAULT_THEME, GuiTheme
 from row_taker.gui.widgets import (
     centered_text_position,
@@ -11,15 +13,15 @@ from row_taker.gui.widgets import (
     draw_panel,
     draw_vertical_gradient,
 )
-from row_taker.gui_common.layout import DemoLayout
-from row_taker.gui_common.primitives import PrimitiveDrawer
 
 THEME = DEFAULT_THEME
 PALETTE = THEME.palette
 
 
 def draw_menu_background(screen: pygame.Surface, *, theme: GuiTheme = THEME) -> None:
-    background = DEFAULT_GUI_ASSETS.scaled_connect_background(screen.get_width(), screen.get_height())
+    background = DEFAULT_GUI_ASSETS.scaled_connect_background(
+        screen.get_width(), screen.get_height()
+    )
     if background is None:
         draw_vertical_gradient(screen, theme=theme)
     else:
@@ -41,7 +43,7 @@ def draw_menu_background(screen: pygame.Surface, *, theme: GuiTheme = THEME) -> 
 def draw_menu_header(
     screen: pygame.Surface,
     drawer: PrimitiveDrawer,
-    layout: DemoLayout,
+    layout: GuiLayout,
     *,
     title: str,
     subtitle: str,
@@ -51,13 +53,19 @@ def draw_menu_header(
     rect = header_footer_layout(layout, config=config).header_rect
     draw_overlay_panel(screen, rect, radius=20, alpha=58, theme=theme)
     drawer.draw_text(screen, title, (rect.left + 24, rect.top + 10), role="title")
-    drawer.draw_text(screen, subtitle, (rect.left + 24, rect.top + 42), role="body", color=theme.palette.text_muted)
+    drawer.draw_text(
+        screen,
+        subtitle,
+        (rect.left + 24, rect.top + 42),
+        role="body",
+        color=theme.palette.text_muted,
+    )
 
 
 def draw_menu_footer(
     screen: pygame.Surface,
     drawer: PrimitiveDrawer,
-    layout: DemoLayout,
+    layout: GuiLayout,
     *,
     text: str,
     is_error: bool = False,
@@ -135,9 +143,10 @@ def _draw_text_selection(
     rect: pygame.Rect,
     text: str,
 ) -> None:
-    font = drawer._font_for_role("body")
-    text_width, text_height = font.size(text)
-    selection_rect = pygame.Rect(rect.left + 12, rect.top + 8, text_width + 10, max(30, text_height + 8))
+    text_width, text_height = drawer.text_size(text, role="body")
+    selection_rect = pygame.Rect(
+        rect.left + 12, rect.top + 8, text_width + 10, max(30, text_height + 8)
+    )
     selection_surface = pygame.Surface(selection_rect.size, pygame.SRCALPHA)
     selection_surface.fill(pygame.Color(80, 132, 212, 120))
     screen.blit(selection_surface, selection_rect)
@@ -151,8 +160,7 @@ def _draw_text_cursor(
     *,
     theme: GuiTheme,
 ) -> None:
-    font = drawer._font_for_role("body")
-    text_width = font.size(text)[0]
+    text_width = drawer.text_size(text, role="body")[0]
     cursor_x = min(rect.right - 16, rect.left + 16 + text_width + 2)
     cursor_rect = pygame.Rect(cursor_x, rect.top + 10, 2, rect.height - 20)
     pygame.draw.rect(screen, theme.palette.accent_hover, cursor_rect)
