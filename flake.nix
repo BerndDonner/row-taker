@@ -21,6 +21,14 @@
       pythonDev = import (nixos-config + "/lib/python-develop.nix");
     in
     {
+      apps.${system}.smoke-test = nixos-config.lib.mkSmokeTest {
+        inherit pkgs;
+        command = [ "bash" "-ec" ''
+          python -m pytest -q
+          python -c 'import pygame; from row_taker.gui.app import GuiApp; GuiApp(); print(pygame.version.ver)'
+        '' ];
+      };
+
       devShells.${system}.default = pythonDev {
         inherit pkgs;
         inputs = { inherit nixos-config nixpkgs; };
