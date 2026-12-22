@@ -14,7 +14,6 @@
         config.allowUnfree = true;
         overlays = [
           nixos-config.overlays.unstable
-          nixos-config.overlays.pygame-avx2
         ];
       };
 
@@ -38,7 +37,7 @@
         pythonVersion = pkgs.python3;
 
         extraPackages = with pkgs; [
-          python3Packages.pygame-avx2
+          python3Packages.pygame-ce
           python3Packages.prompt-toolkit
           python3Packages.pytest
           unstable.python3Packages.ruff
