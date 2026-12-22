@@ -23,7 +23,7 @@
       apps.${system}.smoke-test = nixos-config.lib.mkSmokeTest {
         inherit pkgs;
         command = [ "bash" "-ec" ''
-          python -m pytest -q
+          bash tools/run_checks.sh
           python -c 'import pygame; from row_taker.gui.app import GuiApp; GuiApp(); print(pygame.version.ver)'
         '' ];
       };
