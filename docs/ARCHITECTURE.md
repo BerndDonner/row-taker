@@ -141,6 +141,20 @@ Das bedeutet:
 Die GUI oder CLI beobachtet diese fachlichen Schritte.
 Sie wird nicht per Callback aus der Engine heraus gesteuert.
 
+Jeder clientseitige Präsentationsschritt enthält zusätzlich zum
+`PresentationEvent` zwei unveränderliche fachliche Snapshots:
+
+- `public_state_before`
+- `public_state_after`
+
+Rein erklärende Ereignisse besitzen denselben Vorher- und Nachher-Zustand.
+Fachlich verändernde Ereignisse wie Kartenablage oder Reihenübernahme tragen
+den Zustand vor und nach dem zugehörigen Engine-Schritt. Der Client verwaltet
+intern ausschließlich Queues solcher `PresentationStep`-Objekte. GUI, CLI und
+Workbench greifen direkt auf
+`presentation_steps`, `pending_presentation_steps` und
+`current_presentation_step` zu. Eine parallele Event-Queue existiert nicht.
+
 ---
 
 ## GUI- und CLI-Prinzip
@@ -158,6 +172,135 @@ Nicht in Clients gehören:
 - zweite Regelvalidierung
 - zweite Trickauflösung
 - lokale Sonderlogik, die der Engine widerspricht
+
+
+### Produktionsframe, GameVisualState und GUI-Workbench
+
+Die aktuelle Pygame-GUI übersetzt den `ClientState` an der Frame-Grenze einmalig
+in einen pygame-unabhängigen `GameVisualState`:
+
+```text
+ClientState
+    ↓
+GameVisualStateBuilder (Orchestrierung)
+    ├── game_visual_static
+    └── game_visual_presentations
+    ↓
+GameVisualState
+    ↓
+GameFrame
+    ├── BoardGeometry
+    ├── GameScreenTargets
+    └── Produktionsrenderer
+```
+
+Der öffentliche `GameVisualStateBuilder` bleibt ein kurzer, direkter
+Dispatcher. `game_visual_static` baut Reihen, Spieler, Hand, Status und
+Interaktion; `game_visual_presentations` übersetzt Präsentationsschritte in
+stabile Zustände oder semantische Vorher-/Nachher-Transitionen. Beide Module
+sind pygame-unabhängig und bilden keine Handler-Registry oder zweite
+Framework-Schicht.
+
+Der `GameVisualState` ist die vollständige semantische Beschreibung des
+sichtbaren Spielbildschirms. Er enthält Reihen, Spieler, Handkarten,
+Interaktionsmöglichkeiten, Statusinformationen und semantische Kartenbewegungen.
+Er enthält keine pygame-Objekte, Pixelkoordinaten,
+Fonts, Farben, Protokollnachrichten oder Client-Actions.
+
+Alle Präsentationsereignisse werden vor dem Rendering in vollständige visuelle
+Zustände übersetzt. Zustandsverändernde Schritte verwenden die unveränderlichen
+`public_state_before`- und `public_state_after`-Snapshots und eine semantische
+Transition. Der Renderer kennt keine `PresentationEvent`-Typen und keinen
+`ClientState`. Die frühere `PresentationVisuals`-Kompatibilitätsschicht ist
+entfernt.
+
+Ein vollständig vorbereiteter `GameFrame` besitzt gemeinsam:
+
+- den verwendeten `GameVisualState`
+- die für die Fenstergröße berechnete `BoardGeometry`
+- die daraus und aus der Mausposition erzeugten `GameScreenTargets`
+- die seit Beginn des aktuellen Präsentationsschritts verstrichenen Frames
+
+Geometrie und Interaktionsziele werden einmal gemeinsam vorbereitet und danach
+nicht unabhängig voneinander ausgetauscht. Bei einer Größenänderung wird ein
+neuer `GameFrame` erzeugt.
+
+Der vorbereitete Frame und das Zeichnen sind getrennt organisiert:
+
+```text
+screens/game_frame.py
+    vorbereitet Visual State, Geometrie und Targets
+        ↓
+rendering/game_renderer.py
+    orchestriert die Render-Reihenfolge
+        ├── rendering/board_renderer.py
+        ├── rendering/game_hud_renderer.py
+        └── presentation_renderer.py
+```
+
+`board_renderer` zeichnet ausschließlich Reihen und deren Hervorhebungen.
+`game_hud_renderer` zeichnet Gegner, Hand, Punktestände und Statusbereiche.
+Der zentrale `game_renderer` enthält nur die sichtbare Reihenfolge dieser
+Zeichenschritte. Die Renderermodule kennen weder `ClientState` noch
+`PresentationEvent`-Typen. Semantische Kartenbewegungen erhalten für Gegner
+nur eine Zuordnung von `PlayerID` zu vorbereitetem Kartenrechteck; ein fremder
+Screen-Datentyp wird nicht zwischen Renderern weitergereicht.
+
+Auch Connect- und Lobby-Screen folgen derselben Prepared-Screen-Grenze:
+
+```text
+GuiApp
+    ↓
+PreparedScreen
+    ├── ConnectFrame
+    ├── LobbyFrame
+    └── GameFrame
+```
+
+Jeder Frame besitzt sein Layout beziehungsweise seine Geometrie und seine
+Interaktionsziele selbst. `GuiApp` verarbeitet nur noch `handle_event(event)` und
+`render(surface, drawer=...)`; es kennt keine konkreten Target-Typen und reicht
+keine Layout- oder Target-Objekte zwischen Screens weiter. Nach jeder möglichen
+Zustandsänderung wird ein neuer unveränderlicher Frame vorbereitet.
+
+Die Lobby ist zusätzlich entlang ihrer tatsächlichen Verantwortlichkeiten
+geteilt:
+
+```text
+screens/lobby_frame.py
+    vorbereitet State, Layout und Targets
+        ├── lobby_layout.py
+        │       ausschließlich Lobby-Geometrie
+        ├── lobby_interaction.py
+        │       Targets, Klicks, Texteingabe und Client-Actions
+        └── lobby_renderer.py
+                ausschließlich Zeichnen
+```
+
+Der Lobby-Renderer erzeugt weder `ClientAction`-Objekte noch lokale
+Zustandsübergänge. Die Interaktionsschicht importiert umgekehrt keine
+Zeichenfunktionen. `LobbyFrame` ist der kleine, vorbereitete Adapter zwischen
+beiden Teilen.
+
+Die öffentliche Visual-State-API enthält keine Testparameter oder historischen
+GUI-Aliase. Tests mit abweichenden Public-State-Snapshots greifen gezielt auf
+den internen stabilen Builder zu. `GuiApp` wählt Lobby-, Spiel- und Endzustand
+explizit über `ClientMode`; ein beendetes Spiel bleibt als letzter `GameFrame`
+sichtbar.
+
+Die GUI-Workbench kontrolliert Fenstergröße, Mausposition, Zustände und
+Frame-Zähler. Sie bereitet abhängig vom Szenariotyp denselben `ConnectFrame`,
+`LobbyFrame` oder `GameFrame` vor wie die echte GUI und besitzt keine eigene
+Zeichenlogik. Damit lassen sich Connect-, Lobby- und Spieloberfläche über den
+jeweiligen Produktionsrenderer reproduzierbar prüfen.
+
+Connect-Szenarien liefern ausschließlich einen `ConnectFormState`; Lobby- und
+Spielszenarien liefern echte `ClientState`-Objekte. Für Präsentationsabläufe
+werden der zentrale Reducer-Dispatcher, die fachlichen Transitionen und der echte
+lokale Trick-Resolver verwendet, sodass nicht parallel eine zweite
+Darstellungslogik entsteht. Der
+Workbench-Code darf nur Eingaben der Prepared Frames und das Ausgabeziel
+kontrollieren.
 
 ---
 
@@ -208,6 +351,42 @@ Wichtig:
   wie `card_value -> GuiCard`
 - die CLI rendert dieselbe Schicht nur in Textform
 
+## Server-Orchestrierung
+
+Der lokale Server ist in drei Verantwortlichkeiten gegliedert:
+
+```text
+LocalServer
+    ├── Lobby, Teilnehmer und Sitzplätze
+    ├── Start-/Abbruchkoordination
+    ├── LocalBotManager
+    │     ├── reservierte Bot-Sitze
+    │     ├── Bot-Prozessstarts
+    │     └── laufende Bot-Prozesshandles
+    └── MatchSessionRouter
+          ├── aktiver MatchHub
+          ├── Client-/Player-Zuordnung
+          ├── Spielnachrichtenvalidierung
+          ├── Revisionsvergabe
+          └── zielgerichtetes Outbox-Routing
+```
+
+`LocalServer` bleibt der Orchestrator. Er entscheidet, wann Bots gestartet, eine
+Partie begonnen oder eine Sitzung abgebrochen wird. Prozesshandle-Details und
+das eigentliche Match-Nachrichtenrouting liegen dagegen in den jeweils
+zuständigen Komponenten.
+
+Der Start lokaler Bots ist transaktional. Scheitert ein Prozessstart, beendet
+sich ein Bot vor dem Verbindungsaufbau oder läuft die Verbindungsfrist ab, wird
+der vollständige Startversuch zurückgerollt. Das schließt auch Bots ein, die in
+diesem Startversuch bereits verbunden waren. Ihre Sitze werden wieder als
+reservierte Bot-Sitze hergestellt und die Lobby bleibt erneut startfähig.
+`NetworkServer.poll()` prüft diesen Zustand regelmäßig während des Accept-Loops.
+
+`OutgoingEnvelope` ist ein gemeinsamer Server-Datentyp für Broadcasts und
+zielgerichtete Nachrichten. Netzwerkserver und Match-Router verwenden denselben
+Typ, ohne voneinander abhängig zu sein.
+
 ## SessionEnded und Server-Shutdown
 
 Wenn ein Teilnehmer die Sitzung beendet, verschickt der Server eine
@@ -233,3 +412,41 @@ Der Server akzeptiert `--log-level` und `--log-file`.
 CLI-Clients akzeptieren ebenfalls `--log-level` und `--log-file`.
 Lokal gestartete Bots übernehmen den Log-Level des Servers und erhalten bei
 gesetztem Server-Logpfad automatisch eine abgeleitete Bot-Logdatei.
+
+## GUI-Zeitmodell
+
+Die GUI führt nur `presentation_elapsed_frames`: die seit dem Beginn des
+aktuellen `PresentationStep` verstrichenen Frames. Ein neuer Step setzt den
+Zähler auf null. Ein zusätzlicher globaler Render-Frame-Zähler existiert nicht.
+
+---
+
+## Fehlergrenzen
+
+Erwartete Eingabe- und Protokollfehler werden von unerwarteten Programmierfehlern
+getrennt behandelt.
+
+Auf der Serverseite steht `ClientRequestRejected` für Fehler, die sicher an den
+anfragenden Client gemeldet werden dürfen, beispielsweise:
+
+- ungültiger Sitzplatz
+- doppelter oder leerer Anzeigename
+- Spielstart mit unvollständiger Lobby
+- Karte oder Reihe, die im aktuellen Zustand nicht gewählt werden darf
+
+`LocalServer.handle_client_message()` fängt ausschließlich diese Fachausnahme.
+`TypeError`, `RuntimeError` und andere unerwartete Fehler werden nicht als
+`LobbyActionRejected` getarnt. Die äußere Netzwerkgrenze protokolliert solche
+Fehler mit Stacktrace und schließt die betroffene Verbindung, ohne interne
+Details an den Client zu senden.
+
+Für lokale Client-Aktionen gilt dasselbe Prinzip: Erwartete
+Validierungsfehler (`ValueError`) werden als lokale Meldung zurückgegeben.
+Unerwartete Fehler dürfen bis zur Infrastrukturgrenze propagieren.
+
+Transportgrenzen in GUI und Netzwerk dürfen breit fangen, weil dort ein
+Thread, eine Verbindung oder ein Shutdown-Pfad geschützt werden muss. Ein
+breiter Catch ist an diesen Stellen nur zulässig, wenn der Fehler mit
+Stacktrace geloggt und dem Benutzer lediglich eine generische Meldung gezeigt
+wird. Die defensiven Übersetzungen in `protocol/framing.py` bleiben davon
+unberührt.

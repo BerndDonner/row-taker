@@ -1,45 +1,52 @@
 from __future__ import annotations
 
+import logging
+
 import pygame
 
 from row_taker.client.actions import ClientAction
+from row_taker.client.core_state import ClientMode
+from row_taker.client.presentation_steps import PresentationStep
 from row_taker.client.state import ClientState
-from row_taker.gui.screens.connect_screen import ConnectScreen
-from row_taker.gui.screens.game_screen import GameScreen
-from row_taker.gui.screens.lobby_screen import LobbyScreen
-from row_taker.gui_common.layout import MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, compute_layout
-from row_taker.gui_common.live_client import LiveGuiClient
-from row_taker.gui_common.primitives import PrimitiveDrawer
-from row_taker.gui_common.ui.connect_form_state import ConnectFormState
-from row_taker.gui_common.ui.screen_result import ScreenResult
+from row_taker.gui.connect_form_state import ConnectFormState
+from row_taker.gui.layout import (
+    MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH,
+    GuiLayout,
+    compute_layout,
+)
+from row_taker.gui.live_client import LiveGuiClient
+from row_taker.gui.primitives import PrimitiveDrawer
+from row_taker.gui.screen_result import ScreenResult
+from row_taker.gui.screens.connect_screen import ConnectFrame, normalized_connection_values
+from row_taker.gui.screens.game_frame import GameFrame
+from row_taker.gui.screens.lobby_frame import LobbyFrame
+from row_taker.gui.screens.prepared_screen import PreparedScreen
+from row_taker.protocol.errors import TransportError
 from row_taker.protocol.transport import ClientTransport
 
 WINDOW_TITLE = "Row-Taker"
 FPS = 30
 
+logger = logging.getLogger(__name__)
+
 
 class GuiApp:
     """Graphical Row-Taker client.
 
-    This app intentionally follows the same architecture as ``row_taker.gui_demo``:
-
-    GUI screen -> LiveGuiClient -> GameClientCore -> protocol/transport
-
-    The visual client can now diverge step by step from the demo client without
-    touching the stable demo reference implementation.
+    GUI screens delegate client semantics to ``LiveGuiClient`` and render game
+    states exclusively through the production ``GameVisualState`` path.
     """
 
     def __init__(self) -> None:
         self._running = True
-        self._frame_count = 0
+        self._presentation_elapsed_frames = 0
         self._screen: pygame.Surface | None = None
         self._clock: pygame.time.Clock | None = None
         self._drawer: PrimitiveDrawer | None = None
-        self._last_action_summary = "Noch keine GUI-Aktion."
         self._live_client: LiveGuiClient | None = None
         self._client_state: ClientState | None = None
-        self._presentation_event_key: str | None = None
-        self._presentation_start_frame = 0
+        self._presentation_step: PresentationStep | None = None
         self._connect_form = ConnectFormState()
 
     def run(self) -> int:
@@ -76,48 +83,47 @@ class GuiApp:
         if self._screen is None or self._drawer is None:
             raise RuntimeError("GuiApp not initialized")
 
-        layout = self._current_layout()
-        current_screen = self._build_current_screen()
-        targets = current_screen.build_targets(layout)
+        current_screen = self._prepare_current_screen()
 
         for event in pygame.event.get():
-            result = current_screen.handle_event(event, targets)
+            result = current_screen.handle_event(event)
             self._apply_screen_result(result)
             if not self._running:
                 return
 
-            layout = self._current_layout()
-            current_screen = self._build_current_screen()
-            targets = current_screen.build_targets(layout)
+            # Screen results may change navigation, client state, or even the
+            # active screen. Prepare a fresh immutable frame before the next
+            # event so rendering and hit testing always share the same data.
+            current_screen = self._prepare_current_screen()
 
-        current_screen.render(
-            self._screen,
-            drawer=self._drawer,
-            layout=layout,
-            targets=targets,
-        )
+        current_screen.render(self._screen, drawer=self._drawer)
         pygame.display.flip()
 
-    def _build_current_screen(self) -> ConnectScreen | LobbyScreen | GameScreen:
+    def _prepare_current_screen(self) -> PreparedScreen:
+        layout = self._current_layout()
         if self._live_client is None:
-            return ConnectScreen(connect_form=self._connect_form)
+            return ConnectFrame.from_layout(
+                layout=layout,
+                connect_form=self._connect_form,
+            )
 
         if self._client_state is None:
             raise RuntimeError("Live client active without client state")
 
-        if self._client_state.client_mode.value == "lobby":
-            return LobbyScreen(
-                state=self._client_state,
-                frame_count=self._frame_count,
-                last_action_summary=self._last_action_summary,
-            )
+        match self._client_state.client_mode:
+            case ClientMode.LOBBY:
+                return LobbyFrame.from_layout(
+                    layout=layout,
+                    state=self._client_state,
+                )
+            case ClientMode.GAME | ClientMode.ENDED:
+                return GameFrame.from_layout(
+                    layout=layout,
+                    state=self._client_state,
+                    presentation_elapsed_frames=self._presentation_elapsed_frames,
+                )
 
-        return GameScreen(
-            state=self._client_state,
-            frame_count=self._frame_count,
-            presentation_frame_count=max(0, self._frame_count - self._presentation_start_frame),
-            last_action_summary=self._last_action_summary,
-        )
+        raise RuntimeError(f"Unsupported client mode: {self._client_state.client_mode!r}")
 
     def _apply_screen_result(self, result: ScreenResult) -> None:
         if result.request_quit:
@@ -134,14 +140,13 @@ class GuiApp:
 
         if result.next_state is not None:
             self._apply_local_state(result.next_state)
-            self._last_action_summary = "Lokale GUI-Navigation aktualisiert."
             return
 
         if result.client_action is not None:
             self._apply_client_action(result.client_action)
 
     def _attempt_connect(self) -> None:
-        connection_values = self._build_current_screen().normalized_connection_values()
+        connection_values = normalized_connection_values(self._connect_form)
         if connection_values is None:
             self._connect_form = ConnectFormState(
                 host=self._connect_form.host,
@@ -154,11 +159,14 @@ class GuiApp:
             return
 
         host, port, display_name = connection_values
+        transport: ClientTransport | None = None
         try:
             transport = ClientTransport.connect(host, port)
             live_client = LiveGuiClient(transport, display_name=display_name)
             live_client.start()
-        except Exception as exc:
+        except TransportError as exc:
+            if transport is not None:
+                transport.close()
             self._connect_form = ConnectFormState(
                 host=host,
                 port=str(port),
@@ -168,10 +176,22 @@ class GuiApp:
                 status_message="Bitte Werte prüfen und erneut verbinden.",
             )
             return
+        except Exception:
+            logger.exception("unexpected error while connecting GUI client")
+            if transport is not None:
+                transport.close()
+            self._connect_form = ConnectFormState(
+                host=host,
+                port=str(port),
+                display_name=display_name,
+                active_field="host",
+                error_message=("Unerwarteter Verbindungsfehler. Details stehen im Log."),
+                status_message="Bitte erneut versuchen.",
+            )
+            return
 
         self._live_client = live_client
         self._client_state = live_client.state
-        self._last_action_summary = f"Verbunden mit {host}:{port} als {display_name}."
 
     def _apply_local_state(self, next_state: ClientState) -> None:
         self._client_state = next_state
@@ -182,24 +202,18 @@ class GuiApp:
     def _apply_client_action(self, action: ClientAction) -> None:
         if self._live_client is None:
             return
-        self._last_action_summary = self._live_client.apply_action(action)
+        self._live_client.apply_action(action)
         self._client_state = self._live_client.state
         self._sync_presentation_clock()
 
     def _sync_presentation_clock(self) -> None:
-        key = self._front_presentation_event_key(self._client_state)
-        if key == self._presentation_event_key:
+        step = None if self._client_state is None else self._client_state.current_presentation_step
+        if step is self._presentation_step:
             return
-        self._presentation_event_key = key
-        self._presentation_start_frame = self._frame_count
+        self._presentation_step = step
+        self._presentation_elapsed_frames = 0
 
-    @staticmethod
-    def _front_presentation_event_key(state: ClientState | None) -> str | None:
-        if state is None or not state.pending_presentation_events:
-            return None
-        return repr(state.pending_presentation_events[0])
-
-    def _current_layout(self):
+    def _current_layout(self) -> GuiLayout:
         if self._screen is None:
             raise RuntimeError("GuiApp not initialized")
         return compute_layout(*self._screen.get_size())
@@ -207,5 +221,6 @@ class GuiApp:
     def _tick(self) -> None:
         if self._clock is None:
             raise RuntimeError("GuiApp not initialized")
-        self._frame_count += 1
+        if self._presentation_step is not None:
+            self._presentation_elapsed_frames += 1
         self._clock.tick(FPS)

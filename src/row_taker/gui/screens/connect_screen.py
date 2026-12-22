@@ -4,6 +4,8 @@ from dataclasses import dataclass, replace
 
 import pygame
 
+from row_taker.gui.connect_form_state import ConnectFormState
+from row_taker.gui.layout import GuiLayout
 from row_taker.gui.menu_layout import DEFAULT_MENU_LAYOUT, compute_connect_panel_layout
 from row_taker.gui.menu_shell import (
     draw_menu_background,
@@ -12,12 +14,10 @@ from row_taker.gui.menu_shell import (
     draw_menu_panel,
     draw_text_input,
 )
+from row_taker.gui.primitives import PrimitiveDrawer
+from row_taker.gui.screen_result import NO_SCREEN_RESULT, ScreenResult
 from row_taker.gui.theme import DEFAULT_THEME
 from row_taker.gui.widgets import draw_button, draw_overlay_panel
-from row_taker.gui_common.layout import DemoLayout
-from row_taker.gui_common.primitives import PrimitiveDrawer
-from row_taker.gui_common.ui.connect_form_state import ConnectFormState
-from row_taker.gui_common.ui.screen_result import NO_SCREEN_RESULT, ScreenResult
 
 CONNECT_FIELD_ORDER = ("host", "port", "display_name")
 THEME = DEFAULT_THEME
@@ -49,23 +49,34 @@ class ConnectScreenTargets:
 
 
 @dataclass(frozen=True, slots=True)
-class ConnectScreen:
-    """Polished connect screen for the nicer GUI client."""
+class ConnectFrame:
+    """One fully prepared production frame of the connect screen."""
 
     connect_form: ConnectFormState
+    layout: GuiLayout
+    targets: ConnectScreenTargets
+    mouse_pos: tuple[int, int] = (-1, -1)
 
-    def build_targets(self, layout: DemoLayout) -> ConnectScreenTargets:
-        return build_connect_screen_targets(layout)
+    @classmethod
+    def from_layout(
+        cls,
+        *,
+        layout: GuiLayout,
+        connect_form: ConnectFormState,
+        mouse_pos: tuple[int, int] | None = None,
+    ) -> ConnectFrame:
+        return cls(
+            connect_form=connect_form,
+            layout=layout,
+            targets=build_connect_screen_targets(layout),
+            mouse_pos=_current_mouse_pos() if mouse_pos is None else mouse_pos,
+        )
 
-    def handle_event(
-        self,
-        event: pygame.event.Event,
-        targets: ConnectScreenTargets | None,
-    ) -> ScreenResult:
+    def handle_event(self, event: pygame.event.Event) -> ScreenResult:
         return handle_connect_event(
             event,
             connect_form=self.connect_form,
-            connect_targets=targets,
+            connect_targets=self.targets,
         )
 
     def render(
@@ -73,27 +84,32 @@ class ConnectScreen:
         screen: pygame.Surface,
         *,
         drawer: PrimitiveDrawer,
-        layout: DemoLayout,
-        targets: ConnectScreenTargets,
     ) -> None:
         render_connect_screen(
             screen,
             drawer=drawer,
-            layout=layout,
+            layout=self.layout,
             connect_form=self.connect_form,
-            connect_targets=targets,
+            connect_targets=self.targets,
+            mouse_pos=self.mouse_pos,
         )
 
-    def normalized_connection_values(self) -> tuple[str, int, str] | None:
-        return normalized_connection_values(self.connect_form)
+
+def _current_mouse_pos() -> tuple[int, int]:
+    try:
+        return pygame.mouse.get_pos()
+    except pygame.error:
+        return (-1, -1)
 
 
-def build_connect_screen_targets(layout: DemoLayout) -> ConnectScreenTargets:
+def build_connect_screen_targets(layout: GuiLayout) -> ConnectScreenTargets:
     panel_layout = compute_connect_panel_layout(layout, field_count=3, button_count=2)
     field_targets = (
         ConnectFieldTarget("host", "Server IP", "z. B. 127.0.0.1", panel_layout.field_rects[0]),
         ConnectFieldTarget("port", "Port", "z. B. 8765", panel_layout.field_rects[1]),
-        ConnectFieldTarget("display_name", "Anzeigename", "Name im Spiel", panel_layout.field_rects[2]),
+        ConnectFieldTarget(
+            "display_name", "Anzeigename", "Name im Spiel", panel_layout.field_rects[2]
+        ),
     )
     button_targets = (
         ConnectButtonTarget("connect", "Verbinden", panel_layout.button_rects[0]),
@@ -203,15 +219,17 @@ def handle_connect_event(
             return ScreenResult(next_connect_form=next_form)
 
     if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and connect_targets is not None:
-        for target in connect_targets.field_targets:
-            if target.rect.collidepoint(event.pos):
-                return ScreenResult(next_connect_form=activate_field(connect_form, target.field_name))
-        for target in connect_targets.button_targets:
-            if not target.rect.collidepoint(event.pos):
+        for field_target in connect_targets.field_targets:
+            if field_target.rect.collidepoint(event.pos):
+                return ScreenResult(
+                    next_connect_form=activate_field(connect_form, field_target.field_name)
+                )
+        for button_target in connect_targets.button_targets:
+            if not button_target.rect.collidepoint(event.pos):
                 continue
-            if target.button_id == "connect":
+            if button_target.button_id == "connect":
                 return ScreenResult(connect_requested=True)
-            if target.button_id == "quit":
+            if button_target.button_id == "quit":
                 return ScreenResult(request_quit=True)
 
     return NO_SCREEN_RESULT
@@ -221,12 +239,13 @@ def render_connect_screen(
     screen: pygame.Surface,
     *,
     drawer: PrimitiveDrawer,
-    layout: DemoLayout,
+    layout: GuiLayout,
     connect_form: ConnectFormState,
     connect_targets: ConnectScreenTargets,
+    mouse_pos: tuple[int, int],
 ) -> None:
     draw_menu_background(screen)
-    hovered_button_id = _hovered_button_id(connect_targets)
+    hovered_button_id = _hovered_button_id(connect_targets, mouse_pos)
     draw_menu_header(
         screen,
         drawer,
@@ -234,7 +253,13 @@ def render_connect_screen(
         title="Row-Taker",
         subtitle="Mit Server verbinden und direkt in die Lobby wechseln.",
     )
-    _draw_connect_panel(screen, drawer, connect_form, connect_targets)
+    _draw_connect_panel(
+        screen,
+        drawer,
+        connect_form,
+        connect_targets,
+        mouse_pos=mouse_pos,
+    )
     draw_menu_footer(
         screen,
         drawer,
@@ -249,6 +274,8 @@ def _draw_connect_panel(
     drawer: PrimitiveDrawer,
     connect_form: ConnectFormState,
     targets: ConnectScreenTargets,
+    *,
+    mouse_pos: tuple[int, int],
 ) -> None:
     panel = targets.panel_rect
     draw_menu_panel(screen, panel)
@@ -263,7 +290,6 @@ def _draw_connect_panel(
         color=PALETTE.text_muted,
     )
 
-    mouse_pos = pygame.mouse.get_pos()
     for target in targets.field_targets:
         active = connect_form.active_field == target.field_name
         hovered = target.rect.collidepoint(mouse_pos)
@@ -294,14 +320,14 @@ def _draw_connect_panel(
             line_gap=4,
         )
 
-    for target in targets.button_targets:
-        hovered = target.rect.collidepoint(mouse_pos)
+    for button_target in targets.button_targets:
+        hovered = button_target.rect.collidepoint(mouse_pos)
         draw_button(
             screen,
             drawer,
-            target.rect,
-            target.label,
-            variant="success" if target.button_id == "connect" else "neutral",
+            button_target.rect,
+            button_target.label,
+            variant="success" if button_target.button_id == "connect" else "neutral",
             hovered=hovered,
             theme=THEME,
         )
@@ -322,8 +348,10 @@ def _footer_hint_text(connect_form: ConnectFormState, hovered_button_id: str | N
     return connect_form.status_message
 
 
-def _hovered_button_id(connect_targets: ConnectScreenTargets) -> str | None:
-    mouse_pos = pygame.mouse.get_pos()
+def _hovered_button_id(
+    connect_targets: ConnectScreenTargets,
+    mouse_pos: tuple[int, int],
+) -> str | None:
     for target in connect_targets.button_targets:
         if target.rect.collidepoint(mouse_pos):
             return target.button_id
@@ -338,7 +366,7 @@ __all__ = [
     "ConnectButtonTarget",
     "ConnectFieldTarget",
     "ConnectFormState",
-    "ConnectScreen",
+    "ConnectFrame",
     "ConnectScreenTargets",
     "activate_field",
     "activate_next_field",

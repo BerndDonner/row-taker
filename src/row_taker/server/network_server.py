@@ -13,9 +13,11 @@ from row_taker.protocol.messages import (
     IdentityAssigned,
     JoinLobby,
     LeaveSession,
+    ServerToClientMessage,
 )
 from row_taker.protocol.transport import ServerTransport
-from row_taker.server.local_server import LocalServer, OutgoingEnvelope
+from row_taker.server.local_server import LocalServer
+from row_taker.server.outgoing import OutgoingEnvelope
 from row_taker.server.server_handle import ServerHandle
 
 
@@ -29,7 +31,7 @@ class _Connection:
         with self.write_lock:
             self.transport.send(envelope.message)
 
-    def send_message(self, message: object) -> None:
+    def send_message(self, message: ServerToClientMessage) -> None:
         with self.write_lock:
             self.transport.send(message)
 
@@ -49,14 +51,18 @@ class NetworkServer:
     _client_counter: int = 0
     _ever_had_connection: bool = False
 
-    def add_connection(self, transport: ServerTransport, endpoint_display: str | None = None) -> str:
+    def add_connection(
+        self, transport: ServerTransport, endpoint_display: str | None = None
+    ) -> str:
         with self._lock:
             client_id = f"client-{self._client_counter}"
             self._client_counter += 1
             self._connections[client_id] = _Connection(client_id=client_id, transport=transport)
             self._ever_had_connection = True
             self.server.register_connection(client_id, endpoint_display=endpoint_display)
-            logger.info(f"connection accepted: client_id={client_id} endpoint={endpoint_display or '-'}")
+            logger.info(
+                f"connection accepted: client_id={client_id} endpoint={endpoint_display or '-'}"
+            )
             return client_id
 
     def remove_connection(self, client_id: str) -> None:
@@ -86,7 +92,6 @@ class NetworkServer:
             self._drain_and_dispatch_locked()
             return client_id
 
-
     def _drain_and_dispatch_locked(self) -> None:
         while True:
             envelopes = self.server.drain_outbox()
@@ -96,9 +101,16 @@ class NetworkServer:
             logger.debug("outbox drain: envelopes=%s", len(envelopes))
             self._dispatch_locked(envelopes)
 
+    def poll(self) -> None:
+        with self._lock:
+            self.server.poll()
+            self._drain_and_dispatch_locked()
+
     def should_shutdown(self) -> bool:
         with self._lock:
-            return self._ever_had_connection and self.server.should_shutdown and not self._connections
+            return (
+                self._ever_had_connection and self.server.should_shutdown and not self._connections
+            )
 
     def _rename_connection_locked(self, old_client_id: str, new_client_id: str) -> None:
         if new_client_id in self._connections:
@@ -113,18 +125,35 @@ class NetworkServer:
         for envelope in envelopes:
             if envelope.target_client_id is None:
                 recipients = list(self._connections.values())
-                logger.debug("dispatch envelope broadcast: type=%s recipients=%s", type(envelope.message).__name__, [c.client_id for c in recipients])
+                logger.debug(
+                    "dispatch envelope broadcast: type=%s recipients=%s",
+                    type(envelope.message).__name__,
+                    [c.client_id for c in recipients],
+                )
             else:
                 connection = self._connections.get(envelope.target_client_id)
                 recipients = [] if connection is None else [connection]
-                logger.debug("dispatch envelope targeted: type=%s target=%s connection_found=%s", type(envelope.message).__name__, envelope.target_client_id, connection is not None)
+                logger.debug(
+                    "dispatch envelope targeted: type=%s target=%s connection_found=%s",
+                    type(envelope.message).__name__,
+                    envelope.target_client_id,
+                    connection is not None,
+                )
             for connection in recipients:
                 if connection.client_id in failed_client_ids:
                     continue
                 try:
-                    logger.debug("send envelope start: type=%s target_client_id=%s", type(envelope.message).__name__, connection.client_id)
+                    logger.debug(
+                        "send envelope start: type=%s target_client_id=%s",
+                        type(envelope.message).__name__,
+                        connection.client_id,
+                    )
                     connection.send(envelope)
-                    logger.debug("send envelope success: type=%s target_client_id=%s", type(envelope.message).__name__, connection.client_id)
+                    logger.debug(
+                        "send envelope success: type=%s target_client_id=%s",
+                        type(envelope.message).__name__,
+                        connection.client_id,
+                    )
                 except TransportError as exc:
                     failed_client_ids.add(connection.client_id)
                     logger.info(
@@ -139,13 +168,20 @@ class NetworkServer:
             self._drain_and_dispatch_locked()
 
 
-def _format_endpoint(addr: object) -> str | None:
-    if isinstance(addr, tuple) and len(addr) >= 2:
+SocketAddress = tuple[str, int] | tuple[str, int, int, int] | str | bytes
+
+
+def _format_endpoint(addr: SocketAddress | None) -> str | None:
+    if isinstance(addr, tuple):
         return f"{addr[0]}:{addr[1]}"
-    return None if addr is None else str(addr)
+    if isinstance(addr, bytes):
+        return addr.decode(errors="replace")
+    return addr
 
 
-def _serve_connection(conn: socket.socket, network_server: NetworkServer, endpoint_display: str | None) -> None:
+def _serve_connection(
+    conn: socket.socket, network_server: NetworkServer, endpoint_display: str | None
+) -> None:
     transport = ServerTransport.from_socket(conn)
     client_id = network_server.add_connection(transport, endpoint_display=endpoint_display)
     try:
@@ -156,12 +192,19 @@ def _serve_connection(conn: socket.socket, network_server: NetworkServer, endpoi
                 logger.info(f"client disconnected while receiving: client_id={client_id}")
                 break
             except (ProtocolError, TransportError) as exc:
-                logger.info(f"client transport error: client_id={client_id} error={type(exc).__name__}: {exc}")
+                logger.info(
+                    "client transport error: client_id=%s error=%s: %s",
+                    client_id,
+                    type(exc).__name__,
+                    exc,
+                )
                 break
             client_id = network_server.handle_client_message(client_id, message)
             if isinstance(message, LeaveSession):
                 logger.info(f"client requested leave: client_id={client_id}")
                 break
+    except Exception:
+        logger.exception("unexpected server error while handling client_id=%s", client_id)
     finally:
         network_server.remove_connection(client_id)
 
@@ -189,19 +232,25 @@ def run_network_server(
         )
         local_server = LocalServer(rng=rng, seat_count=seat_count, server_handle=server_handle)
         network_server = NetworkServer(server=local_server)
-        while True:
-            if network_server.should_shutdown():
-                logger.info("session ended and no participants connected anymore; server shutting down")
-                break
-            try:
-                conn, addr = listener.accept()
-            except TimeoutError:
-                continue
-            thread = threading.Thread(
-                target=_serve_connection,
-                args=(conn, network_server, _format_endpoint(addr)),
-                daemon=True,
-            )
-            thread.start()
+        try:
+            while True:
+                network_server.poll()
+                if network_server.should_shutdown():
+                    logger.info(
+                        "session ended and no participants connected anymore; server shutting down"
+                    )
+                    break
+                try:
+                    conn, addr = listener.accept()
+                except TimeoutError:
+                    continue
+                thread = threading.Thread(
+                    target=_serve_connection,
+                    args=(conn, network_server, _format_endpoint(addr)),
+                    daemon=True,
+                )
+                thread.start()
+        finally:
+            local_server.close()
 
         logger.info("network server main loop finished")
